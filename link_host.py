@@ -14,7 +14,7 @@ On the wire each packet is a line: ">" going to the badge, "<" coming from it, t
 6-byte address (the sender's; going out, broadcast) and the packet in hex, newline.
 The badge firmware's own prints share the port and are skipped. MAC_ASK / MAC_IS give
 the badge's address (Link.id), INFO_ASK / INFO_IS its channel (Link.info(), then
-.channel and .found once recv has read the answer). Ace Commander's
+.channel and .found once recv has read the answer; channel 0: the badge has no ESP-NOW). Ace Commander's
 hosts/pi/net_bridge.py is the same with the game's NETWORK INFO lines.
 """
 import binascii

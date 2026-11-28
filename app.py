@@ -43,6 +43,7 @@ HUNT = (1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13)    # AUTO tries these, in ord
 HOP_MS = 1500               # this long on a channel with nobody heard, then the next
 STAY_MS = 8000              # stays this long after the last badge heard
 GONE_MS = 10000             # a badge not heard for this long is off the list
+RETRY_MS = 2000             # the radio tried again this often while it won't start
 PI_MS = 3000                # the computer counts as talking this long after a line
 LINE_MAX = 600              # a longer line is junk
 
@@ -87,7 +88,9 @@ class EspNowLink(app.App):
         self.settings = {"channel": 0, "leds": True, "names": "ace"}     # channel 0: AUTO
         self._load()
         self.link = None
+        self.mac = bytes(6)
         self.err = None
+        self.tried = None       # when the radio was last tried (it retries every RETRY_MS)
         self.running = True
         self.out = sys.stdout.buffer
         self.inp = sys.stdin.buffer
@@ -165,13 +168,28 @@ class EspNowLink(app.App):
     def _line(self, raw):
         self.out.write(b"<" + hexlify(raw) + b"\n")
 
-    def _pump(self):
-        if self.link is None:
+    def _try_radio(self, now):
+        """Open the radio if it isn't, at most every RETRY_MS; any error is kept in
+        self.err and shown (NO ESP-NOW and a red radio)."""
+        if self.link is not None:
+            return
+        if self.tried is not None and time.ticks_diff(now, self.tried) < RETRY_MS:
+            return
+        self.tried = now
+        try:
             self._open()
+            self.err = None
+        except Exception as e:
+            self.link = None
+            self.err = (str(e) or e.__class__.__name__)[:40]
+            print("ESP-NOW Link: no radio:", self.err)
+
+    def _pump(self):
         now = _ms()
+        self._try_radio(now)
         link = self.link
         # the radio to USB
-        for _ in range(16):
+        for _ in range(16 if link is not None else 0):
             mac, msg = link.recv()
             if msg is None:
                 break
@@ -209,7 +227,7 @@ class EspNowLink(app.App):
             if addr == MAC_ASK:
                 self._line(MAC_IS + self.mac)
             elif addr == INFO_ASK:
-                ch = self.channel() or 0
+                ch = (self.channel() or 0) if link is not None else 0   # 0: no ESP-NOW
                 self._line(INFO_IS + bytes((ch, 1 if self.found(now) else 0)))
             elif addr == STOP:
                 pass
@@ -217,12 +235,12 @@ class EspNowLink(app.App):
                 try:
                     link.send(msg)
                 except Exception:
-                    self.fails += 1
+                    self.fails += 1     # (no radio: counted, not sent)
                 self.from_pi += 1
                 self.pi_t = now
                 self.glow_out = 4
         # AUTO, off any network, nobody heard lately: the next channel
-        if self.settings["channel"] == 0 and not self.found(now) and not self.on_wifi():
+        if link is not None and self.settings["channel"] == 0 and not self.found(now) and not self.on_wifi():
             if time.ticks_diff(now, self.on_ch) >= HOP_MS:
                 self.hunt_i = (self.hunt_i + 1) % len(HUNT)
                 self._set_channel(HUNT[self.hunt_i])
@@ -349,14 +367,35 @@ class EspNowLink(app.App):
             self._draw_options(ctx)
         self.draw_overlays(ctx)
 
+    def _radio_icon(self, ctx, x, y, ok):
+        """A mast with waves either side: green while ESP-NOW works, red and struck
+        through while it doesn't."""
+        rgb = GREEN if ok else RED
+        ctx.line_width = 2
+        ctx.rgb(*rgb).begin_path()
+        ctx.move_to(x, y - 2).line_to(x, y + 8).stroke()
+        for r in (4, 8):
+            ctx.begin_path()
+            ctx.arc(x, y - 2, r, -0.7, 0.7, False).stroke()
+            ctx.begin_path()
+            ctx.arc(x, y - 2, r, 3.14159 - 0.7, 3.14159 + 0.7, False).stroke()
+        if not ok:
+            ctx.begin_path()
+            ctx.move_to(x - 10, y + 8).line_to(x + 10, y - 10).stroke()
+        ctx.line_width = 1
+
     def _draw_info(self, ctx):
         t = self._text
         now = _ms()
         t(ctx, "ESP-NOW LINK", -88, 20, YELLOW)
+        ok = self.link is not None
+        self._radio_icon(ctx, 0, -110 + 4, ok)
         pi = self.pi_t is not None and time.ticks_diff(now, self.pi_t) < PI_MS
         t(ctx, "COMPUTER: TALKING" if pi else "COMPUTER: NOT YET", -66, 14, GREEN if pi else RED)
         ch = self.channel()
-        if self.on_wifi():
+        if not ok:
+            cs, col = "NO ESP-NOW", RED
+        elif self.on_wifi():
             cs, col = "CH %s (WI-FI)" % ch, YELLOW
         elif self.settings["channel"]:
             cs, col = "CH %s FIXED" % ch, WHITE

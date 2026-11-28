@@ -272,4 +272,37 @@ a.page = "options"
 a.sel = a._rows().index("stop")
 bs.tick(a, fresh=["CONFIRM"])
 check("STOP LINK: the link closed and the app ends", not a.running and a.link is None and stopped)
+# no radio: NO ESP-NOW and a red radio, the computer still answered, retried every RETRY_MS
+class Broken:
+    def __init__(self, channel):
+        raise OSError("ESP-NOW not available")
+
+
+ne.Link = Broken
+b = la.EspNowLink()
+b.out = io.BytesIO()
+b.inp = FakeIn()
+b.poll = FakePoll(b.inp)
+b.inp.data += nb.frame(nb.MAC_ASK, b"") + nb.frame(nb.INFO_ASK, b"") + nb.frame(nb.BROADCAST, b"x")
+b._pump()
+a.out = b.out
+got = lines()
+check("no radio: MAC_ASK and INFO_ASK still answered, channel 0",
+      (nb.INFO_IS, b"\x00\x00") in got and any(g[0] == nb.MAC_IS for g in got), got)
+check("no radio: a packet from the computer counted as failed", b.fails == 1)
+c = bs.CountCtx()
+b.draw(c)
+texts = [t[0] for t in c.texts]
+check("no radio: NO ESP-NOW and why, on INFO", "NO ESP-NOW" in texts
+      and "ESP-NOW not available" in texts, texts)
+t0 = b.tried
+b._pump()
+check("no radio: not tried again at once", b.tried == t0)
+ne.Link = FakeLink
+_now[0] += la.RETRY_MS
+b._pump()
+check("tried again after RETRY_MS: the radio works, the error gone", b.link is not None and b.err is None)
+c = bs.CountCtx()
+b.draw(c)
+check("then NO ESP-NOW gone", "NO ESP-NOW" not in [t[0] for t in c.texts])
 print("ALL ESP-NOW LINK TESTS PASSED")
