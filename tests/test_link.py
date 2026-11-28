@@ -206,7 +206,7 @@ texts = [t[0] for t in c.texts]
 check("INFO: title, the computer talking, the channel on Wi-Fi, counts, hints",
       "ESP-NOW LINK" in texts and "COMPUTER: UNAVAILABLE" in texts
       and any("(WI-FI)" in t for t in texts) and any(t.startswith("RX 2   TX ") for t in texts)
-      and "C: options   F: hide" in texts, texts)
+      and "C: options   F: exit" in texts, texts)
 a.inp.data += nb.frame(nb.BROADCAST, b"AM\x01more")
 HEARD.append((BADGE, hello))
 a._pump()
@@ -261,13 +261,15 @@ bs.tick(a, fresh=["CONFIRM"])
 check("RESET COUNTS", a.to_pi == 0 and a.from_pi == 0 and not a.heard)
 bs.tick(a, fresh=["CANCEL"])
 check("F: back to INFO", a.page == "info")
-m = bs.App.minimised
-bs.tick(a, fresh=["CANCEL"])
-check("F on INFO: hidden, the link running on", bs.App.minimised == m + 1 and a.running)
-
-# STOP LINK ends it
 stopped = []
 a.terminate = lambda *x: stopped.append(1)
+bs.tick(a, fresh=["CANCEL"])
+check("F on INFO: the link ends and the app exits", not a.running and a.link is None and stopped == [1])
+
+# STOP LINK ends it too
+a.running = True
+a._open()
+stopped.clear()
 a.page = "options"
 a.sel = a._rows().index("stop")
 bs.tick(a, fresh=["CONFIRM"])

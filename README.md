@@ -12,7 +12,7 @@ its Pi and CardputerZero versions can play multiplayer with badges
 
 - **INFO:** whether the computer is ONLINE (or UNAVAILABLE), the Wi-Fi channel (and
   whether it is hunting for badges or has found them), packets RX (heard over the
-  radio) and TX (sent), and the NODES FOUND (badges heard) with how long ago. C opens Options; F hides the app and the link keeps running.
+  radio) and TX (sent), and the NODES FOUND (badges heard) with how long ago. C opens Options; F exits, ending the link.
 - **OPTIONS:** (saved)
   - **CHANNEL:** AUTO hunts for the channel the badges are on, or fix it at 1 to 13.
     ESP-NOW only reaches radios on the same channel: a badge on a Wi-Fi network is on

@@ -11,8 +11,9 @@ and this badge's address) and INFO_ASK (answered with INFO_IS: the channel, and
 whether badges are heard). The firmware's own prints share the port; the computer
 skips them. Hex has no Ctrl-C, so mpremote still works while it runs.
 
-It runs in background_task, so it carries on with the app minimised (F); STOP LINK
-in Options ends it and gives the radio back to the firmware. The radio is
+It runs in background_task while the app is open; F on INFO (or STOP LINK in
+Options) ends it and gives the radio back to the firmware (Brian: it shouldn't run
+in the background). The radio is
 net_espnow.py (from Ace Commander: it pauses the firmware's ESP-NOW service).
 
 INFO: whether the computer is ONLINE (or UNAVAILABLE), the channel, Wi-Fi, packets RX (heard) and TX (sent), the
@@ -317,7 +318,7 @@ class EspNowLink(app.App):
         if self.page == "info":
             if self._pressed("CANCEL"):
                 self.buttons.clear()
-                self.minimise()         # the link carries on in the background
+                self.stop()             # F ends the link (Brian: no running in the background)
             elif self._pressed("CONFIRM"):
                 self.page = "options"
                 self.sel = 0
@@ -428,7 +429,7 @@ class EspNowLink(app.App):
             t(ctx, self.err[:28], 62, 10, RED)
         elif self.link is not None:
             t(ctx, "YOU: " + _hexmac(self.mac[3:]), 62, 11, GREY)
-        t(ctx, "C: options   F: hide", 82, 12, GREY)
+        t(ctx, "C: options   F: exit", 82, 12, GREY)
 
     def _draw_options(self, ctx):
         t = self._text
