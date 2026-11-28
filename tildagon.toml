@@ -1,0 +1,13 @@
+[app]
+name = "ESP-NOW Link"
+category = "Utilities"
+
+[entry]
+class = "EspNowLink"
+
+[metadata]
+author = "Corteil"
+license = "MIT"
+url = "https://github.com/Corteil/ace_commander"
+description = "ESP-NOW to USB: plug this badge into a computer and its programs talk to badges over ESP-NOW (Ace Commander uses it for multiplayer)."
+version = "0.1.0"

@@ -1,0 +1,275 @@
+"""ESP-NOW Link (app.py) on the PC, with the firmware's
+stand-ins (badge_stubs) and a pretend radio and USB port: packets heard go out as "<"
+lines, ">" lines go on the radio, MAC_ASK / INFO_ASK answered, the firmware's prints
+and bad lines skipped, names taken from lobby packets, AUTO channel hunting, the
+INFO and OPTIONS pages and their buttons. What the app writes is read back with the
+computer's side, link_host.py.
+
+    python3 tests/test_link.py
+"""
+import io
+import os
+import sys
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(ROOT))      # the folder holding espnow_link/: the package
+
+import badge_stubs as bs    # noqa: E402
+
+bs.install()
+_now = [100000]
+time.ticks_ms = lambda: _now[0]
+time.ticks_diff = lambda a, b: a - b
+
+
+class Buttons:
+    """The firmware's events.input.Buttons (pressed() latches until let go)."""
+
+    def __init__(self, app):
+        self.buttons = {}
+        self._already = set()
+        bs.bus.on(bs.ButtonDownEvent, lambda e: self.buttons.__setitem__(e.button, True), app)
+        bs.bus.on(bs.ButtonUpEvent, lambda e: self.buttons.__setitem__(e.button, False), app)
+
+    def get(self, button):
+        return any(v and (c == button or button in c) for c, v in self.buttons.items())
+
+    def pressed(self, button):
+        down = self.get(button)
+        if down and button not in self._already:
+            self._already.add(button)
+            return True
+        if not down:
+            self._already.discard(button)
+        return False
+
+    def clear(self):
+        self.buttons.clear()
+        self._already.clear()
+
+
+sys.modules["events.input"].Buttons = Buttons
+bs.App.draw_overlays = lambda self, ctx: None   # (the firmware's App has it)
+
+AIR = []            # packets the app sent on the radio
+HEARD = []          # packets for the app to hear: (mac, msg)
+STA = {"channel": 1, "connected": False}
+
+
+class FakeLink:
+    def __init__(self, channel):
+        STA["channel"] = channel
+        self.id = bytes.fromhex("64e833721138")
+
+    def recv(self):
+        return HEARD.pop(0) if HEARD else (None, None)
+
+    def send(self, msg):
+        AIR.append(bytes(msg))
+
+    def leave_wifi(self):
+        STA["connected"] = False
+        STA["channel"] = 1
+
+    def close(self):
+        pass
+
+
+ne = types.ModuleType("espnow_link.net_espnow")
+ne.Link = FakeLink
+sys.modules["espnow_link.net_espnow"] = ne
+
+
+class Sta:
+    def config(self, *a, **kw):
+        if kw:
+            STA.update(kw)
+            return None
+        return STA[a[0]]
+
+    def isconnected(self):
+        return STA["connected"]
+
+
+net = types.ModuleType("network")
+net.STA_IF = 0
+net.WLAN = lambda i: Sta()
+sys.modules["network"] = net
+
+from espnow_link import app as la     # noqa: E402
+sys.path.insert(0, ROOT)
+import link_host as nb            # noqa: E402  (the computer's side)
+
+la.EspNowLink._path = lambda self: os.path.join(HERE, "shots", "espnow_link_test.json")
+os.makedirs(os.path.join(HERE, "shots"), exist_ok=True)
+try:
+    os.remove(la.EspNowLink._path(None))
+except OSError:
+    pass
+
+
+class FakeIn:
+    def __init__(self):
+        self.data = bytearray()
+
+    def read(self, n):
+        b = bytes(self.data[:n])
+        del self.data[:n]
+        return b
+
+
+class FakePoll:
+    def __init__(self, inp):
+        self.inp = inp
+
+    def poll(self, t):
+        return [1] if self.inp.data else []
+
+
+def check(name, cond, extra=""):
+    print(("ok   " if cond else "FAIL ") + name + ("  " + str(extra) if extra and not cond else ""))
+    if not cond:
+        raise SystemExit(1)
+
+
+a = la.EspNowLink()
+a.out = io.BytesIO()
+a.inp = FakeIn()
+a.poll = FakePoll(a.inp)
+BADGE = bytes.fromhex("7c4fad337ac0")
+
+
+def lines():
+    """What the app wrote, through the Pi's own reader."""
+    f = nb.Frames()
+    f.feed(a.out.getvalue())
+    a.out.seek(0)
+    a.out.truncate()
+    got = []
+    while True:
+        x = f.next()
+        if x is None:
+            return got
+        got.append(x)
+
+
+# heard: a lobby HELLO named TEST goes to the computer, and the name is kept
+hello = b"AM\x02" + bytes(9) + b"TEST".ljust(16) + bytes(27)
+HEARD.append((BADGE, hello))
+a._pump()
+got = lines()
+check("radio to USB: a '<' line the Pi reads back", got == [(BADGE, hello)], got)
+check("the badge's name from its HELLO", a.heard[BADGE][1] == "TEST" and a.to_pi == 1)
+
+# the computer: MAC_ASK and INFO_ASK answered; a packet goes on the radio; the
+# firmware's prints and junk on the line skipped
+a.inp.data += (b"ESP-NOW: listener(s) present\r\n" + nb.frame(nb.MAC_ASK, b"")
+               + b">zz\n" + nb.frame(nb.INFO_ASK, b"") + nb.frame(nb.BROADCAST, b"AM\x01pose"))
+a._pump()
+got = lines()
+check("MAC_ASK answered with the badge's address", (nb.MAC_IS, bytes.fromhex("64e833721138")) in got, got)
+check("INFO_ASK: channel 1, badges found", (nb.INFO_IS, b"\x01\x01") in got, got)
+check("a packet from the computer goes on the radio", AIR == [b"AM\x01pose"] and a.from_pi == 1, AIR)
+
+# the Pi's Link on the app's lines: its id is the badge's address
+check("no Ctrl-C in anything the app writes", b"\x03" not in a.out.getvalue())
+
+# AUTO: nobody heard for STAY_MS, then HOP_MS on a channel: the next one
+_now[0] += la.STAY_MS + la.HOP_MS + 1
+a._pump()
+check("AUTO: nobody heard, on to the next channel", STA["channel"] == la.HUNT[1], STA)
+_now[0] += la.HOP_MS + 1
+a._pump()
+check("... and the next", STA["channel"] == la.HUNT[2], STA)
+HEARD.append((BADGE, hello))
+a._pump()
+ch = STA["channel"]
+_now[0] += la.HOP_MS + 1
+a._pump()
+check("a badge heard: it stays", STA["channel"] == ch and a.found(_now[0]))
+lines()
+
+# on Wi-Fi: no hunting (the network's channel), and Options offers LEAVE WI-FI
+STA["connected"] = True
+_now[0] += la.STAY_MS + la.HOP_MS + 1
+a._pump()
+check("on Wi-Fi: the channel stays the network's", STA["channel"] == ch)
+
+# the INFO page
+c = bs.CountCtx()
+a.draw(c)
+texts = [t[0] for t in c.texts]
+check("INFO: title, the computer talking, the channel on Wi-Fi, counts, hints",
+      "ESP-NOW LINK" in texts and "COMPUTER: NOT YET" in texts
+      and any("(WI-FI)" in t for t in texts) and any(t.startswith("TO PC 2") for t in texts)
+      and "C: options   F: hide" in texts, texts)
+a.inp.data += nb.frame(nb.BROADCAST, b"AM\x01more")
+HEARD.append((BADGE, hello))
+a._pump()
+c = bs.CountCtx()
+a.draw(c)
+check("INFO: COMPUTER: TALKING after a packet", "COMPUTER: TALKING" in [t[0] for t in c.texts])
+check("INFO: the badge heard by name", any(t[0].startswith("TEST") for t in c.texts),
+      [t[0] for t in c.texts])
+
+# OPTIONS: C opens it; LEAVE WI-FI there while on Wi-Fi
+bs.tick(a, fresh=["CONFIRM"])
+check("C: OPTIONS", a.page == "options")
+c = bs.CountCtx()
+a.draw(c)
+texts = [t[0] for t in c.texts]
+check("OPTIONS: CHANNEL AUTO, LEAVE WI-FI, NAMES, LEDS, RESET COUNTS, STOP LINK",
+      "< CHANNEL: AUTO >" in texts and "LEAVE WI-FI" in texts and "LEDS: ON" in texts
+      and "NAMES: ACE COMMANDER" in texts
+      and "RESET COUNTS" in texts and "STOP LINK" in texts, texts)
+bs.tick(a, fresh=["RIGHT"])
+check("right: CHANNEL 1, saved", a.settings["channel"] == 1
+      and '"channel": 1' in open(la.EspNowLink._path(None)).read())
+bs.tick(a, fresh=["LEFT"])
+bs.tick(a, fresh=["LEFT"])
+check("left from AUTO: 13", a.settings["channel"] == 13)
+bs.tick(a, fresh=["RIGHT"])
+check("right from 13: AUTO", a.settings["channel"] == 0)
+bs.tick(a, fresh=["DOWN"])
+bs.tick(a, fresh=["CONFIRM"])
+check("C on LEAVE WI-FI: off the network, channel 1", not STA["connected"] and STA["channel"] == 1)
+c = bs.CountCtx()
+a.draw(c)
+check("LEAVE WI-FI gone once off it", "LEAVE WI-FI" not in [t[0] for t in c.texts])
+bs.tick(a, fresh=["DOWN"])          # (from row 1, now LEDS: the list is one shorter)
+row = a._rows()[a.sel]
+if row != "leds":
+    a.sel = a._rows().index("leds")
+bs.tick(a, fresh=["CONFIRM"])
+check("LEDS off", a.settings["leds"] is False)
+a.sel = a._rows().index("names")
+bs.tick(a, fresh=["CONFIRM"])
+HEARD.append((BADGE, hello))
+a._pump()
+a.page = "info"
+c = bs.CountCtx()
+a.draw(c)
+check("NAMES OFF: the badge by its address", a.settings["names"] is None
+      and any(t[0].startswith("33:7a:c0") for t in c.texts), [t[0] for t in c.texts])
+a.page = "options"
+a.sel = a._rows().index("reset")
+bs.tick(a, fresh=["CONFIRM"])
+check("RESET COUNTS", a.to_pi == 0 and a.from_pi == 0 and not a.heard)
+bs.tick(a, fresh=["CANCEL"])
+check("F: back to INFO", a.page == "info")
+m = bs.App.minimised
+bs.tick(a, fresh=["CANCEL"])
+check("F on INFO: hidden, the link running on", bs.App.minimised == m + 1 and a.running)
+
+# STOP LINK ends it
+stopped = []
+a.terminate = lambda *x: stopped.append(1)
+a.page = "options"
+a.sel = a._rows().index("stop")
+bs.tick(a, fresh=["CONFIRM"])
+check("STOP LINK: the link closed and the app ends", not a.running and a.link is None and stopped)
+print("ALL ESP-NOW LINK TESTS PASSED")
