@@ -1,0 +1,9 @@
+# Left out of release tarballs, which is what the badge's app store installs:
+# only the app itself goes onto the badge (link_host.py is for the computer).
+tests export-ignore
+tests/** export-ignore
+tools export-ignore
+tools/** export-ignore
+link_host.py export-ignore
+.gitignore export-ignore
+.gitattributes export-ignore
