@@ -10,7 +10,7 @@ its Pi and CardputerZero versions can play multiplayer with badges
 
 ## On the badge
 
-- **INFO:** whether the computer is talking (or UNAVAILABLE), the Wi-Fi channel (and
+- **INFO:** whether the computer is ONLINE (or UNAVAILABLE), the Wi-Fi channel (and
   whether it is hunting for badges or has found them), packets RX (heard over the
   radio) and TX (sent), and the NODES FOUND (badges heard) with how long ago. C opens Options; F hides the app and the link keeps running.
 - **OPTIONS:** (saved)

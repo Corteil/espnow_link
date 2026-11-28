@@ -15,7 +15,7 @@ It runs in background_task, so it carries on with the app minimised (F); STOP LI
 in Options ends it and gives the radio back to the firmware. The radio is
 net_espnow.py (from Ace Commander: it pauses the firmware's ESP-NOW service).
 
-INFO: whether the computer is talking (or UNAVAILABLE), the channel, Wi-Fi, packets RX (heard) and TX (sent), the
+INFO: whether the computer is ONLINE (or UNAVAILABLE), the channel, Wi-Fi, packets RX (heard) and TX (sent), the
 nodes found (the badges heard) and how long ago (by address, or by name for packets it knows: NAMES).
 OPTIONS (saved in espnow_link.json): CHANNEL AUTO (hunts the badges' channel: one on a
 Wi-Fi network is on its channel, the others on 1) or 1-13; LEAVE WI-FI (so the
@@ -399,7 +399,7 @@ class EspNowLink(app.App):
         self._radio_icon(ctx, 0, -98, ok)              # alone at the top, the lines below it
         t(ctx, "ESP-NOW LINK", -78, 18, YELLOW)
         pi = self.pi_t is not None and time.ticks_diff(now, self.pi_t) < PI_MS
-        t(ctx, "COMPUTER: TALKING" if pi else "COMPUTER: UNAVAILABLE", -60, 13, GREEN if pi else RED)
+        t(ctx, "COMPUTER: ONLINE" if pi else "COMPUTER: UNAVAILABLE", -60, 13, GREEN if pi else RED)
         ch = self.channel()
         if not ok:
             cs, col = "NO ESP-NOW", RED

@@ -212,7 +212,7 @@ HEARD.append((BADGE, hello))
 a._pump()
 c = bs.CountCtx()
 a.draw(c)
-check("INFO: COMPUTER: TALKING after a packet", "COMPUTER: TALKING" in [t[0] for t in c.texts])
+check("INFO: COMPUTER: ONLINE after a packet", "COMPUTER: ONLINE" in [t[0] for t in c.texts])
 check("INFO: the badge heard by name", any(t[0].startswith("TEST") for t in c.texts),
       [t[0] for t in c.texts])
 
