@@ -1,7 +1,7 @@
 """ESP-NOW Link (app.py) on the PC, with the firmware's
 stand-ins (badge_stubs) and a pretend radio and USB port: packets heard go out as "<"
 lines, ">" lines go on the radio, MAC_ASK / INFO_ASK answered, the firmware's prints
-and bad lines skipped, names taken from lobby packets, AUTO channel hunting, the
+and bad lines skipped, the radios heard by address, AUTO channel hunting, the
 INFO and OPTIONS pages and their buttons. What the app writes is read back with the
 computer's side, link_host.py.
 
@@ -157,15 +157,13 @@ def lines():
         got.append(x)
 
 
-# heard: a lobby HELLO named TEST goes to the computer, and the name is kept
+# heard: any packet goes to the computer as it is, and its radio is counted
 hello = b"AM\x02" + bytes(9) + b"TEST".ljust(16) + bytes(27)
 HEARD.append((BADGE, hello))
 a._pump()
 got = lines()
 check("radio to USB: a '<' line the Pi reads back", got == [(BADGE, hello)], got)
-check("the badge's name from its HELLO", a.heard[BADGE][1] == "TEST" and a.to_pi == 1)
-check("a name from Ace Commander's envelope too (build 175)",
-      la.ace_name(b"\xa1" + BADGE + hello) == "TEST" and la.ace_name(b"junk") is None)
+check("its radio counted", BADGE in a.heard and a.to_pi == 1)
 
 # the computer: MAC_ASK and INFO_ASK answered; a packet goes on the radio; the
 # firmware's prints and junk on the line skipped
@@ -215,7 +213,7 @@ a._pump()
 c = bs.CountCtx()
 a.draw(c)
 check("INFO: COMPUTER: ONLINE after a packet", "COMPUTER: ONLINE" in [t[0] for t in c.texts])
-check("INFO: the badge heard by name", any(t[0].startswith("TEST") for t in c.texts),
+check("INFO: the radio heard, by address", any(t[0].startswith("33:7a:c0") for t in c.texts),
       [t[0] for t in c.texts])
 
 # OPTIONS: C opens it; LEAVE WI-FI there while on Wi-Fi
@@ -224,9 +222,9 @@ check("C: OPTIONS", a.page == "options")
 c = bs.CountCtx()
 a.draw(c)
 texts = [t[0] for t in c.texts]
-check("OPTIONS: CHANNEL AUTO, LEAVE WI-FI, NAMES, LEDS, RESET COUNTS, STOP LINK",
+check("OPTIONS: CHANNEL AUTO, LEAVE WI-FI, LEDS, RESET COUNTS, STOP LINK; no NAMES",
       "< CHANNEL: AUTO >" in texts and "LEAVE WI-FI" in texts and "LEDS: ON" in texts
-      and "NAMES: ACE COMMANDER" in texts
+      and not any("NAMES" in t for t in texts)
       and "RESET COUNTS" in texts and "STOP LINK" in texts, texts)
 bs.tick(a, fresh=["RIGHT"])
 check("right: CHANNEL 1, saved", a.settings["channel"] == 1
@@ -248,16 +246,6 @@ if row != "leds":
     a.sel = a._rows().index("leds")
 bs.tick(a, fresh=["CONFIRM"])
 check("LEDS off", a.settings["leds"] is False)
-a.sel = a._rows().index("names")
-bs.tick(a, fresh=["CONFIRM"])
-HEARD.append((BADGE, hello))
-a._pump()
-a.page = "info"
-c = bs.CountCtx()
-a.draw(c)
-check("NAMES OFF: the badge by its address", a.settings["names"] is None
-      and any(t[0].startswith("33:7a:c0") for t in c.texts), [t[0] for t in c.texts])
-a.page = "options"
 a.sel = a._rows().index("reset")
 bs.tick(a, fresh=["CONFIRM"])
 check("RESET COUNTS", a.to_pi == 0 and a.from_pi == 0 and not a.heard)

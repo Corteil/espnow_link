@@ -17,11 +17,11 @@ in the background). The radio is
 net_espnow.py (from Ace Commander: it pauses the firmware's ESP-NOW service).
 
 INFO: whether the computer is ONLINE (or UNAVAILABLE), the channel, Wi-Fi, packets RX (heard) and TX (sent), the
-nodes found (the badges heard) and how long ago (by address, or by name for packets it knows: NAMES).
+nodes found (the radios heard, by address) and how long ago. It knows nothing of
+any game's packets: it passes them on as they are.
 OPTIONS (saved in espnow_link.json): CHANNEL AUTO (hunts the badges' channel: one on a
 Wi-Fi network is on its channel, the others on 1) or 1-13; LEAVE WI-FI (so the
-channel can change); NAMES (ACE COMMANDER: commanders' names from its lobby packets,
-or OFF: addresses); LEDS (the ring flashes green for packets heard, blue for packets
+channel can change); LEDS (the ring flashes green for packets heard, blue for packets
 sent); RESET COUNTS; STOP LINK.
 """
 import json
@@ -49,22 +49,6 @@ PI_MS = 3000                # the computer counts as talking this long after a l
 LINE_MAX = 600              # a longer line is junk
 
 
-def ace_name(msg):
-    """A name from an Ace Commander lobby packet (netplay.MAGIC "AM"; duel.HELLO,
-    START_PKT or END_PKT, the name 16 bytes at 12, duel.FMT), or None. Since Ace
-    Commander build 175 its packets come in an envelope (0xA1, the 6-byte player id,
-    then the packet), which is skipped; older builds' have none."""
-    if len(msg) >= 9 and msg[0] == 0xA1 and msg[7:9] == b"AM":
-        msg = msg[7:]
-    if len(msg) >= 28 and msg[:2] == b"AM" and msg[2] in (2, 3, 4):
-        try:
-            return msg[12:28].decode().strip() or None
-        except Exception:
-            return None
-    return None
-
-
-NAMERS = {"ace": ace_name}  # NAMES options: a function from a packet to a name, or None
 
 WHITE = (1.0, 1.0, 1.0)
 GREY = (0.55, 0.55, 0.55)
@@ -73,7 +57,7 @@ YELLOW = (1.0, 0.85, 0.1)
 RED = (1.0, 0.25, 0.2)
 CYAN = (0.2, 0.85, 1.0)
 
-OPTIONS = ("channel", "wifi", "names", "leds", "reset", "stop")
+OPTIONS = ("channel", "wifi", "leds", "reset", "stop")
 
 
 def _hexmac(b):
@@ -90,7 +74,7 @@ class EspNowLink(app.App):
         self.buttons = Buttons(self)
         self.page = "info"
         self.sel = 0
-        self.settings = {"channel": 0, "leds": True, "names": "ace"}     # channel 0: AUTO
+        self.settings = {"channel": 0, "leds": True}     # channel 0: AUTO
         self._load()
         self.link = None
         self.mac = bytes(6)
@@ -134,7 +118,7 @@ class EspNowLink(app.App):
         self.usb_in = 0         # bytes read from the computer
         self.fails = 0
         self.pi_t = None
-        self.heard = {}         # address -> [last heard ms, name]
+        self.heard = {}         # radio address -> when last heard (ms)
 
     # ---- the radio
     def _sta(self):
@@ -205,15 +189,7 @@ class EspNowLink(app.App):
             self.to_pi += 1
             self.glow_in = 4
             self.last_badge = now
-            h = self.heard.get(mac)
-            if h is None:
-                h = self.heard[mac] = [now, None]
-            h[0] = now
-            namer = NAMERS.get(self.settings["names"])
-            if namer is not None:
-                nm = namer(msg)
-                if nm:
-                    h[1] = nm
+            self.heard[mac] = now
         # USB to the radio: ">" lines of hex
         while self.poll.poll(0):
             c = self.inp.read(1)
@@ -355,9 +331,6 @@ class EspNowLink(app.App):
             if self.link is not None:
                 self.link.leave_wifi()
             self.on_ch = _ms()
-        elif row == "names":
-            s["names"] = None if s["names"] else "ace"
-            self._save()
         elif row == "leds":
             s["leds"] = not s["leds"]
             self._save()
@@ -419,9 +392,8 @@ class EspNowLink(app.App):
         t(ctx, cs, -45, 13, col)
         t(ctx, "RX %d   TX %d   USB %d" % (self.to_pi, self.from_pi, self.usb_in),
           -30, 12, CYAN)     # heard, sent; bytes from the computer
-        named = self.settings["names"] is not None
-        live = [(h[0], (named and h[1]) or _hexmac(m[3:])) for m, h in self.heard.items()
-                if time.ticks_diff(now, h[0]) < GONE_MS]
+        live = [(t0, _hexmac(m[3:])) for m, t0 in self.heard.items()
+                if time.ticks_diff(now, t0) < GONE_MS]
         live.sort(reverse=True)
         t(ctx, "NODES FOUND: %d" % len(live), -14, 13, WHITE)
         y = 1
@@ -448,8 +420,6 @@ class EspNowLink(app.App):
                 v = "CHANNEL: " + ("AUTO" if s["channel"] == 0 else str(s["channel"]))
             elif row == "wifi":
                 v = "LEAVE WI-FI"
-            elif row == "names":
-                v = "NAMES: " + ("ACE COMMANDER" if s["names"] else "OFF")
             elif row == "leds":
                 v = "LEDS: " + ("ON" if s["leds"] else "OFF")
             elif row == "reset":
@@ -461,7 +431,6 @@ class EspNowLink(app.App):
             y += 19
         notes = {"channel": "AUTO finds the badges' channel",
                  "wifi": "a badge on Wi-Fi is on its channel",
-                 "names": "names from packets it knows",
                  "leds": "green heard, blue sent",
                  "reset": "the counts and badges heard",
                  "stop": "ends the link, frees the radio"}
