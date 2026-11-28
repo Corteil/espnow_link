@@ -204,8 +204,8 @@ c = bs.CountCtx()
 a.draw(c)
 texts = [t[0] for t in c.texts]
 check("INFO: title, the computer talking, the channel on Wi-Fi, counts, hints",
-      "ESP-NOW LINK" in texts and "COMPUTER: NOT YET" in texts
-      and any("(WI-FI)" in t for t in texts) and any(t.startswith("TO PC 2") for t in texts)
+      "ESP-NOW LINK" in texts and "COMPUTER: UNAVAILABLE" in texts
+      and any("(WI-FI)" in t for t in texts) and any(t.startswith("RX 2   TX ") for t in texts)
       and "C: options   F: hide" in texts, texts)
 a.inp.data += nb.frame(nb.BROADCAST, b"AM\x01more")
 HEARD.append((BADGE, hello))

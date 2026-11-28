@@ -15,8 +15,8 @@ It runs in background_task, so it carries on with the app minimised (F); STOP LI
 in Options ends it and gives the radio back to the firmware. The radio is
 net_espnow.py (from Ace Commander: it pauses the firmware's ESP-NOW service).
 
-INFO: whether the computer is talking, the channel, Wi-Fi, packets each way, the
-badges heard and how long ago (by address, or by name for packets it knows: NAMES).
+INFO: whether the computer is talking (or UNAVAILABLE), the channel, Wi-Fi, packets RX (heard) and TX (sent), the
+nodes found (the badges heard) and how long ago (by address, or by name for packets it knows: NAMES).
 OPTIONS (saved in espnow_link.json): CHANNEL AUTO (hunts the badges' channel: one on a
 Wi-Fi network is on its channel, the others on 1) or 1-13; LEAVE WI-FI (so the
 channel can change); NAMES (ACE COMMANDER: commanders' names from its lobby packets,
@@ -126,6 +126,7 @@ class EspNowLink(app.App):
     def _reset_counts(self):
         self.to_pi = 0
         self.from_pi = 0
+        self.usb_in = 0         # bytes read from the computer
         self.fails = 0
         self.pi_t = None
         self.heard = {}         # address -> [last heard ms, name]
@@ -211,6 +212,7 @@ class EspNowLink(app.App):
         # USB to the radio: ">" lines of hex
         while self.poll.poll(0):
             c = self.inp.read(1)
+            self.usb_in += 1
             if c != b"\n":
                 if len(self.buf) < LINE_MAX:
                     self.buf += c
@@ -387,11 +389,11 @@ class EspNowLink(app.App):
     def _draw_info(self, ctx):
         t = self._text
         now = _ms()
-        t(ctx, "ESP-NOW LINK", -88, 20, YELLOW)
         ok = self.link is not None
-        self._radio_icon(ctx, 0, -110 + 4, ok)
+        self._radio_icon(ctx, 0, -98, ok)              # alone at the top, the lines below it
+        t(ctx, "ESP-NOW LINK", -78, 18, YELLOW)
         pi = self.pi_t is not None and time.ticks_diff(now, self.pi_t) < PI_MS
-        t(ctx, "COMPUTER: TALKING" if pi else "COMPUTER: NOT YET", -66, 14, GREEN if pi else RED)
+        t(ctx, "COMPUTER: TALKING" if pi else "COMPUTER: UNAVAILABLE", -60, 13, GREEN if pi else RED)
         ch = self.channel()
         if not ok:
             cs, col = "NO ESP-NOW", RED
@@ -403,23 +405,24 @@ class EspNowLink(app.App):
             cs, col = "CH %s AUTO: FOUND" % ch, GREEN
         else:
             cs, col = "CH %s AUTO: HUNTING" % ch, GREY
-        t(ctx, cs, -48, 14, col)
-        t(ctx, "TO PC %d   FROM PC %d" % (self.to_pi, self.from_pi), -31, 12, CYAN)
+        t(ctx, cs, -45, 13, col)
+        t(ctx, "RX %d   TX %d   USB %d" % (self.to_pi, self.from_pi, self.usb_in),
+          -30, 12, CYAN)     # heard, sent; bytes from the computer
         named = self.settings["names"] is not None
         live = [(h[0], (named and h[1]) or _hexmac(m[3:])) for m, h in self.heard.items()
                 if time.ticks_diff(now, h[0]) < GONE_MS]
         live.sort(reverse=True)
-        t(ctx, "BADGES HEARD: %d" % len(live), -12, 13, WHITE)
-        y = 6
+        t(ctx, "NODES FOUND: %d" % len(live), -14, 13, WHITE)
+        y = 1
         for when, name in live[:4]:
             ago = time.ticks_diff(now, when) // 1000
             t(ctx, "%s  %ds" % (name[:14], ago), y, 12, GREEN if ago < 2 else GREY)
-            y += 15
+            y += 13
         if self.err:
-            t(ctx, self.err[:28], 70, 10, RED)
+            t(ctx, self.err[:28], 62, 10, RED)
         elif self.link is not None:
-            t(ctx, "YOU: " + _hexmac(self.mac[3:]), 70, 11, GREY)
-        t(ctx, "C: options   F: hide", 90, 12, GREY)
+            t(ctx, "YOU: " + _hexmac(self.mac[3:]), 62, 11, GREY)
+        t(ctx, "C: options   F: hide", 82, 12, GREY)
 
     def _draw_options(self, ctx):
         t = self._text
