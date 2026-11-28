@@ -164,6 +164,8 @@ a._pump()
 got = lines()
 check("radio to USB: a '<' line the Pi reads back", got == [(BADGE, hello)], got)
 check("the badge's name from its HELLO", a.heard[BADGE][1] == "TEST" and a.to_pi == 1)
+check("a name from Ace Commander's envelope too (build 175)",
+      la.ace_name(b"\xa1" + BADGE + hello) == "TEST" and la.ace_name(b"junk") is None)
 
 # the computer: MAC_ASK and INFO_ASK answered; a packet goes on the radio; the
 # firmware's prints and junk on the line skipped

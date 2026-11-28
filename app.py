@@ -51,7 +51,11 @@ LINE_MAX = 600              # a longer line is junk
 
 def ace_name(msg):
     """A name from an Ace Commander lobby packet (netplay.MAGIC "AM"; duel.HELLO,
-    START_PKT or END_PKT, the name 16 bytes at 12, duel.FMT), or None."""
+    START_PKT or END_PKT, the name 16 bytes at 12, duel.FMT), or None. Since Ace
+    Commander build 175 its packets come in an envelope (0xA1, the 6-byte player id,
+    then the packet), which is skipped; older builds' have none."""
+    if len(msg) >= 9 and msg[0] == 0xA1 and msg[7:9] == b"AM":
+        msg = msg[7:]
     if len(msg) >= 28 and msg[:2] == b"AM" and msg[2] in (2, 3, 4):
         try:
             return msg[12:28].decode().strip() or None

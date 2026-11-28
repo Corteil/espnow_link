@@ -54,7 +54,9 @@ Copies the app to `/apps/espnow_link/` and checks every file by SHA-256.
 
 Runs the app on a PC with stand-ins for the badge firmware.
 
-`net_espnow.py` is Ace Commander's badge radio code (it pauses the firmware's own
-ESP-NOW service while the link has the radio).
+`net_espnow.py` is Ace Commander's badge radio code from before its build 175 (it
+pauses the firmware's own ESP-NOW service while the link has the radio). Keep this
+copy: it passes packets as they are, while Ace Commander's newer one adds its own
+player envelope, which a general link must not do.
 
 MIT licence.
