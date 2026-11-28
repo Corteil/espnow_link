@@ -272,8 +272,11 @@ class EspNowLink(app.App):
         self.glow_out = max(0, self.glow_out - 1)
 
     async def background_task(self):
-        """The link: runs whether or not the app is on screen."""
-        from async_helpers import sleep_ms
+        """The link: runs whether or not the app is on screen. (asyncio's own
+        sleep_ms: the firmware's async_helpers has none on 2026 firmware, and a
+        background task that raises dies without a word.)"""
+        import asyncio
+        sleep_ms = asyncio.sleep_ms
         t = 0
         while self.running:
             try:
@@ -282,7 +285,10 @@ class EspNowLink(app.App):
                 self.err = str(e)[:40]
             t += 1
             if t % 10 == 0:
-                self._leds()
+                try:
+                    self._leds()
+                except Exception as e:
+                    self.err = ("LEDS: " + str(e))[:40]
             await sleep_ms(5)
 
     def stop(self):
