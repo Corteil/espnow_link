@@ -7,6 +7,7 @@ computer's side, link_host.py.
 
     python3 tests/test_link.py
 """
+import importlib.util
 import io
 import os
 import sys
@@ -16,7 +17,6 @@ import types
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.dirname(ROOT))      # the folder holding espnow_link/: the package
 
 import badge_stubs as bs    # noqa: E402
 
@@ -100,6 +100,11 @@ net.STA_IF = 0
 net.WLAN = lambda i: Sta()
 sys.modules["network"] = net
 
+# load the app as the package "espnow_link", whatever this folder is called
+spec = importlib.util.spec_from_file_location(
+    "espnow_link", os.path.join(ROOT, "__init__.py"), submodule_search_locations=[ROOT])
+sys.modules["espnow_link"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sys.modules["espnow_link"])
 from espnow_link import app as la     # noqa: E402
 sys.path.insert(0, ROOT)
 import link_host as nb            # noqa: E402  (the computer's side)
