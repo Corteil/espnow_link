@@ -207,6 +207,7 @@ class EspNowLink(app.App):
             except ValueError:
                 continue
             addr, msg = raw[:6], raw[6:]
+            self.pi_t = now             # any line: the computer is there (a listener too)
             if addr == MAC_ASK:
                 self._line(MAC_IS + self.mac)
             elif addr == INFO_ASK:
@@ -220,7 +221,6 @@ class EspNowLink(app.App):
                 except Exception:
                     self.fails += 1     # (no radio: counted, not sent)
                 self.from_pi += 1
-                self.pi_t = now
                 self.glow_out = 4
         # AUTO, off any network, nobody heard lately: the next channel
         if link is not None and self.settings["channel"] == 0 and not self.found(now) and not self.on_wifi():

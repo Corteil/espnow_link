@@ -213,6 +213,18 @@ a._pump()
 c = bs.CountCtx()
 a.draw(c)
 check("INFO: COMPUTER: ONLINE after a packet", "COMPUTER: ONLINE" in [t[0] for t in c.texts])
+_now[0] += la.PI_MS + 1
+c = bs.CountCtx()
+a.draw(c)
+check("INFO: UNAVAILABLE again PI_MS after", "COMPUTER: UNAVAILABLE" in [t[0] for t in c.texts])
+sent = a.from_pi
+a.inp.data += nb.frame(nb.INFO_ASK, b"")
+a._pump()
+c = bs.CountCtx()
+a.draw(c)
+check("INFO: ONLINE for a computer that only asks (a listener), nothing on the radio",
+      "COMPUTER: ONLINE" in [t[0] for t in c.texts] and a.from_pi == sent)
+lines()
 check("INFO: the radio heard, by address", any(t[0].startswith("33:7a:c0") for t in c.texts),
       [t[0] for t in c.texts])
 
