@@ -17,6 +17,7 @@ before protocol numbers). A program that only listens still asks INFO every QUIE
 so the bridge shows the computer as there.
 """
 import os
+import threading
 import time
 
 from .protocol import (ADDR, BROADCAST, MAC_ASK, MAC_IS, INFO_ASK, INFO_IS, STOP,
@@ -25,6 +26,9 @@ from .protocol import (ADDR, BROADCAST, MAC_ASK, MAC_IS, INFO_ASK, INFO_IS, STOP
 QUIET_S = 1.0               # nothing written this long: INFO_ASK (see above)
 REOPEN_S = 0.5              # a port gone (the bridge restarted): opened again this often
 OPEN_WAIT_S = 3.0           # a port not there yet (just restarting): waited for this long
+SLOW_S = 1.0                # an open taking this long: said so (a badge still starting)
+JOIN_S = 0.02               # a reopen waited for this long, then left to finish in the background
+AWAY_S = 20.0               # the address waited for this much longer while the port is away
 ESPRESSIF = 0x303A          # the USB vendor id of an ESP32-S3's own USB (a dongle)
 TILDAGON = 0x16D0           # the 2024 badge's
 
@@ -124,6 +128,42 @@ def _timeout(e):
     return "Timeout" in type(e).__name__
 
 
+def _close(ser):
+    """Close a port without waiting: a booting badge leaves it 5 s in the kernel (below)."""
+    def run():
+        try:
+            ser.close()
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+class _Job:
+    """One call on a thread of its own: .done, then .port or .error."""
+
+    def __init__(self, fn, keep=lambda: True):
+        self.done = False
+        self.port = self.error = None
+        self.t = time.time()
+        self.thread = threading.Thread(target=self._run, args=(fn, keep), daemon=True)
+        self.thread.start()
+
+    def _run(self, fn, keep):
+        try:
+            p = fn()
+            if keep():
+                self.port = p
+            else:
+                _close(p)       # (the link was closed meanwhile)
+        except BaseException as e:
+            self.error = e
+        self.done = True
+
+    def wait(self, s):
+        self.thread.join(s)
+        return self.done
+
+
 class Link:
     def __init__(self, device="auto", baud=115200, ser=None, opener=None):
         """device: a port name, or "auto" (find_link). ser: an open serial port
@@ -136,7 +176,16 @@ class Link:
         I/O error: it is closed and opened again by name every REOPEN_S. Measured on
         an AtomS3 (2026-12-02): opened at once after a reset, the old port, dead; at
         0.5 s, no port; from ~1 s, the new one. So a port not there yet is waited
-        for (OPEN_WAIT_S) too."""
+        for (OPEN_WAIT_S) too.
+
+        Opening and closing are done on threads of their own (0.1.3): for ~40 s of a
+        badge's boot (measured on a Tildagon, 2026-12-02) its USB doesn't answer the
+        computer's control requests (DTR/RTS, line coding) and each open or close waits
+        out the kernel's 5 s timeout, where even Ctrl-C can't reach it. So a reopen
+        never holds up the caller (sends just fail until it is done), and the first open
+        is waited for in a way Ctrl-C can stop, saying so if it is slow."""
+        self.opener = opener
+        self.job = None             # a reopen under way (a _Job)
         if ser is None:
             import serial           # pyserial (python3-serial)
             if device in (None, "auto"):
@@ -148,18 +197,10 @@ class Link:
                     s = serial.Serial(device, baud, timeout=0, write_timeout=0.05)
                     s.reset_input_buffer()
                     return s
-            end = time.time() + OPEN_WAIT_S
-            while True:
-                try:
-                    ser = opener()
-                    break
-                except Exception:
-                    if time.time() >= end:
-                        raise
-                    time.sleep(0.1)
+                self.opener = opener
+            ser = self._first_open(device)
         self.ser = ser
         self.device = device
-        self.opener = opener
         self.lost_t = None          # when the port failed (None: it works)
         self.reopens = 0
         self.frames = Frames()
@@ -171,6 +212,23 @@ class Link:
         self.wrote_t = 0.0          # when a line last went to the bridge (QUIET_S)
         self.id = self._ask_mac()
 
+    def _first_open(self, device):
+        """The port, tried until OPEN_WAIT_S has passed (each try waited for to its end)."""
+        end = time.time() + OPEN_WAIT_S
+        said = False
+        while True:
+            job = _Job(self.opener)
+            while not job.wait(0.1):        # (short waits: Ctrl-C gets through)
+                if not said and time.time() - job.t >= SLOW_S:
+                    said = True
+                    print("espnow_bridge: %s is slow to open (the bridge still starting?)"
+                          % device, flush=True)
+            if job.error is None:
+                return job.port
+            if isinstance(job.error, KeyboardInterrupt) or time.time() >= end:
+                raise job.error
+            time.sleep(0.1)
+
     def _lost(self, e):
         """The port failed: closed, to be opened again (if we can) every REOPEN_S."""
         if not self.warned:
@@ -178,21 +236,26 @@ class Link:
             print("espnow_bridge: can't send:", e, flush=True)
         if self.opener is None:
             return
-        try:
-            self.ser.close()
-        except Exception:
-            pass
+        _close(self.ser)
         self.ser = None
         self.lost_t = time.time()
 
     def _port(self):
-        """The port, opened again if it was lost and REOPEN_S has passed; or None."""
-        if self.ser is None and time.time() - self.lost_t >= REOPEN_S:
-            try:
-                self.ser = self.opener()
-            except Exception:
+        """The port, or None while it is away: once REOPEN_S has passed since it failed,
+        opened again on a thread (waited for JOIN_S: a quick open is ready at once)."""
+        if self.ser is None and self.opener is not None:
+            job = self.job
+            if job is None:
+                if time.time() - self.lost_t < REOPEN_S:
+                    return None
+                job = self.job = _Job(self.opener, lambda: self.opener is not None)
+            if not job.wait(JOIN_S):
+                return None
+            self.job = None
+            if job.port is None:
                 self.lost_t = time.time()
                 return None
+            self.ser = job.port
             self.reopens += 1
             self.frames = Frames()
             self.warned = False
@@ -220,8 +283,11 @@ class Link:
         """Ask again every `every` s: a bridge just plugged in is still starting
         (3 s for Ctrl-C, then its screen) and misses what comes before."""
         end = time.time() + wait
+        last = end + AWAY_S         # (while the port is away the wait is put off, to this)
         asked = 0
         while time.time() < end:
+            if self.ser is None:
+                end = min(max(end, time.time() + every), last)
             if time.time() >= asked + every:
                 self._write(frame(MAC_ASK, b""))
                 asked = time.time()
@@ -287,11 +353,11 @@ class Link:
     stop_dongle = stop_bridge       # (the name Ace Commander uses)
 
     def close(self):
-        self.opener = None          # (not opened again)
-        try:
-            self.ser.close()
-        except Exception:
-            pass
+        """Closed without waiting (see __init__): the port is let go on a thread."""
+        self.opener = None          # (not opened again; a reopen under way lets it go)
+        if self.ser is not None:
+            _close(self.ser)
+            self.ser = None
 
 
 def main(argv):
