@@ -23,16 +23,21 @@ from .protocol import (ADDR, BROADCAST, MAC_ASK, MAC_IS, INFO_ASK, INFO_IS, STOP
                        OUT, IN, frame, parse)
 
 QUIET_S = 1.0               # nothing written this long: INFO_ASK (see above)
+REOPEN_S = 0.5              # a port gone (the bridge restarted): opened again this often
+OPEN_WAIT_S = 3.0           # a port not there yet (just restarting): waited for this long
 ESPRESSIF = 0x303A          # the USB vendor id of an ESP32-S3's own USB (a dongle)
 TILDAGON = 0x16D0           # the 2024 badge's
 
 
 class Frames:
     """Packets out of the lines of a byte stream that comes in pieces: feed(bytes),
-    then next(). A line that isn't a mark and whole bytes of hex is skipped."""
+    then next(). A line that isn't a mark and whole bytes of hex is skipped. marks: the
+    marks taken; from a bridge only "<": a bridge at its REPL echoes the computer's own
+    ">" lines back (MAC_ASK came back as a packet from "MAC?!!")."""
 
-    def __init__(self):
+    def __init__(self, marks=(IN,)):
         self.buf = bytearray()
+        self.marks = marks
 
     def feed(self, data):
         self.buf += data
@@ -48,7 +53,7 @@ class Frames:
                 return None
             line = bytes(b[:i])
             del b[:i + 1]
-            got = parse(line, (OUT, IN))
+            got = parse(line, self.marks)
             if got is not None:
                 return got
 
@@ -114,20 +119,49 @@ def find_link():
     return None
 
 
+def _timeout(e):
+    """pyserial's write timeout (the bridge busy): not a port gone."""
+    return "Timeout" in type(e).__name__
+
+
 class Link:
-    def __init__(self, device="auto", baud=115200, ser=None):
+    def __init__(self, device="auto", baud=115200, ser=None, opener=None):
         """device: a port name, or "auto" (find_link). ser: an open serial port
-        (anything with write, read, in_waiting, close) instead: tests."""
+        (anything with write, read, in_waiting, close) instead: tests. opener: makes
+        a fresh port when this one fails (the default for a named device: the same
+        name again).
+
+        A bridge that restarts (a badge reset, a dongle flashed, ESP-NOW Link started:
+        its USB goes and comes back) leaves the port we have dead, every write an
+        I/O error: it is closed and opened again by name every REOPEN_S. Measured on
+        an AtomS3 (2026-12-02): opened at once after a reset, the old port, dead; at
+        0.5 s, no port; from ~1 s, the new one. So a port not there yet is waited
+        for (OPEN_WAIT_S) too."""
         if ser is None:
             import serial           # pyserial (python3-serial)
             if device in (None, "auto"):
                 device = find_link()
                 if device is None:
                     raise OSError("no bridge found: start ESP-NOW Link on a badge, or plug in a dongle")
-            ser = serial.Serial(device, baud, timeout=0, write_timeout=0.05)
-            ser.reset_input_buffer()
+            if opener is None:
+                def opener():
+                    s = serial.Serial(device, baud, timeout=0, write_timeout=0.05)
+                    s.reset_input_buffer()
+                    return s
+            end = time.time() + OPEN_WAIT_S
+            while True:
+                try:
+                    ser = opener()
+                    break
+                except Exception:
+                    if time.time() >= end:
+                        raise
+                    time.sleep(0.1)
         self.ser = ser
         self.device = device
+        self.opener = opener
+        self.lost_t = None          # when the port failed (None: it works)
+        self.reopens = 0
         self.frames = Frames()
         self.warned = False
         self.held = []              # packets read while waiting for the address
@@ -137,15 +171,49 @@ class Link:
         self.wrote_t = 0.0          # when a line last went to the bridge (QUIET_S)
         self.id = self._ask_mac()
 
+    def _lost(self, e):
+        """The port failed: closed, to be opened again (if we can) every REOPEN_S."""
+        if not self.warned:
+            self.warned = True
+            print("espnow_bridge: can't send:", e, flush=True)
+        if self.opener is None:
+            return
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+        self.ser = None
+        self.lost_t = time.time()
+
+    def _port(self):
+        """The port, opened again if it was lost and REOPEN_S has passed; or None."""
+        if self.ser is None and time.time() - self.lost_t >= REOPEN_S:
+            try:
+                self.ser = self.opener()
+            except Exception:
+                self.lost_t = time.time()
+                return None
+            self.reopens += 1
+            self.frames = Frames()
+            self.warned = False
+            print("espnow_bridge: %s opened again" % self.device, flush=True)
+        return self.ser
+
     def _write(self, line):
         self.wrote_t = time.time()
+        ser = self._port()
+        if ser is None:
+            return False
         try:
-            self.ser.write(line)
+            ser.write(line)
             return True
-        except Exception as e:      # unplugged, or the bridge stopped reading
-            if not self.warned:
-                self.warned = True
-                print("espnow_bridge: can't send:", e)
+        except Exception as e:      # unplugged or restarted, or the bridge stopped reading
+            if _timeout(e):
+                if not self.warned:
+                    self.warned = True
+                    print("espnow_bridge: can't send:", e, flush=True)
+            else:
+                self._lost(e)
             return False
 
     def _ask_mac(self, wait=6.0, every=0.5):
@@ -165,17 +233,21 @@ class Link:
             if addr == MAC_IS and len(msg) == ADDR:
                 return bytes(msg)
             self.held.append(f)
-        print("espnow_bridge: the bridge didn't give its address (is it running?)")
+        print("espnow_bridge: the bridge didn't give its address (is it running?)", flush=True)
         return os.urandom(ADDR)
 
     def _next(self):
         f = self.frames.next()
         if f is None:
+            ser = self._port()
+            if ser is None:
+                return None
             try:
-                n = self.ser.in_waiting
+                n = ser.in_waiting
                 if n:
-                    self.frames.feed(self.ser.read(n))
-            except Exception:
+                    self.frames.feed(ser.read(n))
+            except Exception as e:  # (pyserial: "returned no data (device disconnected?)")
+                self._lost(e)
                 return None
             f = self.frames.next()
         return f
@@ -215,6 +287,7 @@ class Link:
     stop_dongle = stop_bridge       # (the name Ace Commander uses)
 
     def close(self):
+        self.opener = None          # (not opened again)
         try:
             self.ser.close()
         except Exception:
@@ -222,6 +295,7 @@ class Link:
 
 
 def main(argv):
+    print("opening %s ..." % (argv[1] if len(argv) > 1 else "the bridge (auto)"), flush=True)
     link = Link(argv[1] if len(argv) > 1 else "auto")
     print("bridge on %s, address %s" % (link.device, link.id.hex()), flush=True)
     shown = None
