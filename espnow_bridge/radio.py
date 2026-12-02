@@ -1,20 +1,20 @@
-"""The badge's radio link for multiplayer (duel.py): ESP-NOW broadcast, no router.
-Measured with tools/espnow_link.py (plans/MULTIPLAYER.md): ~5 ms each way, no
-loss side by side, ~1% at 10 m through a door. All badges must be on one
-Wi-Fi channel: one on a network uses that network's; one that isn't is set to
-CHANNEL (and disconnected first, so it stops hunting for its network).
+"""ESP-NOW broadcast on MicroPython: Link(channel) with send(packet) and recv(), on a
+Tildagon badge's firmware or stock MicroPython (an ESP32 with the espnow module, 1.21
+or later). From Ace Commander's net_espnow.py (multiplayer), where it was measured:
+~5 ms each way, no loss side by side, ~1% at 10 m through a door. Every radio must be
+on one Wi-Fi channel: one on a network uses that network's; one that isn't is set to
+the channel asked for (and disconnected first, so it stops hunting for its network).
 
-recv() is read every frame by the game, so the bigger receive buffer (RXBUF)
-holds a few frames' packets; the default ~500 bytes dropped packets.
+recv() may be read often, so the bigger receive buffer (RXBUF) holds a few frames'
+packets; the default ~500 bytes dropped packets.
 
-Build 161 (a host crashed with "ESPNow.recv(): buffer error", 2026-11-25, four
-badges), read from the firmware and MicroPython 1.28's source:
+On the Tildagon (Ace Commander build 161: a host crashed with "ESPNow.recv(): buffer
+error", four badges), read from the firmware and MicroPython 1.28's source:
 - The firmware has an ESP-NOW service (system.espnow.espnow_service, started at
   boot) whose background task reads every packet too, into the same buffer (all
   ESPNow objects share one radio, and espnow.ESPNow._data is one class buffer):
   it took some of our packets, and the two readers broke together. While we have
-  the radio, its reader is paused (its task cancelled) and started again on
-  close() (Platform.minimise).
+  the radio, its reader is paused (its task cancelled) and started again on close().
 - The radio writes a packet into the receive buffer in three pieces (header, sender,
   message: modespnow.c recv_cb, on the Wi-Fi task); a read between them finds the
   header but not the rest and raises "buffer error", and the buffer is then out of
@@ -26,16 +26,12 @@ badges), read from the firmware and MicroPython 1.28's source:
 - The service sets Wi-Fi power saving (which drops ESP-NOW packets) every 10 s
   unless someone listens for its EspNowReceiveEvent: we listen (never called, its
   reader being paused) and switch power saving off.
-On a firmware without the service, only the counting and the restart apply.
+Without the service (stock MicroPython), only the counting and the restart apply.
 """
 CHANNEL = 1
 RXBUF = 4096
 BROADCAST = b"\xff" * 6
 _NONE = (None, None)
-
-
-def _hex(b):
-    return ":".join("%02x" % x for x in b)
 
 
 async def _never(event):
@@ -60,6 +56,7 @@ class Link:
         self.paused = None      # the service's reader task we cancelled (to restart)
         self.listening = None
         self.restarts = 0       # radio restarts after a bad read (for the log)
+        self.fails = 0          # sends the radio refused
         self._open()
 
     def _open(self):
@@ -116,38 +113,35 @@ class Link:
             eventbus.on_async(event, _never, self)
             self.listening = (eventbus, event)
 
-    def net_info(self):
-        """The NETWORK INFO page's lines (ace._draw_netinfo): (text, kind), kind
-        "ok", "warn" or "" (plain)."""
+    def current_channel(self):
+        """The radio's channel now (a network's, if on one), or None."""
         import network
-        sta = network.WLAN(network.STA_IF)
         try:
-            ch = sta.config("channel")
+            return network.WLAN(network.STA_IF).config("channel")
         except Exception:
-            ch = self.channel if self.e is not None else None
-        lines = [("LINK: ESP-NOW (RADIO)", "ok"),
-                 ("CHANNEL: %s" % ("?" if ch is None else ch), "")]
-        if sta.isconnected():
-            try:
-                ssid = sta.config("ssid")
-            except Exception:
-                ssid = "?"
-            lines.append(("WI-FI: " + str(ssid)[:16], "warn"))
-            try:
-                lines.append(("IP: " + sta.ifconfig()[0], ""))
-            except Exception:
-                pass
-            lines.append(("OTHERS MUST BE ON CH %s" % ch, "warn"))
-        else:
-            lines.append(("WI-FI: NOT CONNECTED", ""))
-        if self.id:
-            lines.append(("YOU: " + _hex(self.id[3:]), ""))
-        return lines
+            return None
 
-    def can_leave_wifi(self):
-        """On a network (so on its channel, not CHANNEL): NETWORK INFO offers to leave."""
+    def on_wifi(self):
+        """On a Wi-Fi network: then on its channel, which can't be changed."""
         import network
-        return network.WLAN(network.STA_IF).isconnected()
+        try:
+            return network.WLAN(network.STA_IF).isconnected()
+        except Exception:
+            return False
+
+    def set_channel(self, ch):
+        """Move to channel ch (not while on a network: False)."""
+        if self.on_wifi():
+            return False
+        import network
+        try:
+            network.WLAN(network.STA_IF).config(channel=ch)
+        except Exception:
+            return False
+        self.channel = ch
+        return True
+
+    can_leave_wifi = on_wifi    # (Ace Commander's NETWORK INFO asks this name)
 
     def leave_wifi(self):
         """Off the network and onto CHANNEL, where badges off any network are."""
@@ -187,12 +181,15 @@ class Link:
                 s[2].background_tasks[svc] = asyncio.create_task(svc.background_task())
 
     def send(self, msg):
+        """Broadcast one packet (at most 250 bytes). False if the radio refused it
+        (a full send queue): nothing is retried, the next packet will do."""
         if self.e is None:
-            self._open()        # back after minimise
+            self._open()        # back after close()
         try:
-            self.e.send(BROADCAST, msg, False)
+            return self.e.send(BROADCAST, msg, False) is not False
         except OSError:
-            pass                # a full send queue: the next pose will do
+            self.fails += 1
+            return False
 
     def recv(self):
         """(sender, packet) or (None, None). Both are buffers the radio reuses:
@@ -213,7 +210,7 @@ class Link:
             r = e.irecv(0)
         except ValueError:      # "buffer error": out of step; start the buffer afresh
             self.restarts += 1
-            print("net_espnow: receive buffer error, radio restarted (%d)" % self.restarts)
+            print("espnow_bridge.radio: receive buffer error, radio restarted (%d)" % self.restarts)
             self._restart()
             return _NONE
         if r[0] is None:

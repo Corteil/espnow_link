@@ -34,7 +34,9 @@ link.send(b"hello badges")
 who, msg = link.recv()            # (6-byte address, packet) or (None, None)
 ```
 
-`python3 link_host.py` prints every packet heard.
+`python3 link_host.py` prints every packet heard. It is the
+[espnow-bridge](https://github.com/Corteil/espnow-bridge) library's `host.py` under its
+old names, so it also works with that repo's USB dongle (an M5Stack AtomS3 Lite).
 
 The protocol is lines of text on the USB serial port: `>` from the computer, `<` to
 it, then the 6-byte address and the packet in hex. The firmware's own messages share
@@ -53,9 +55,12 @@ Copies the app to `/apps/espnow_link/` and checks every file by SHA-256.
 
 Runs the app on a PC with stand-ins for the badge firmware.
 
-`net_espnow.py` is Ace Commander's badge radio code from before its build 175 (it
-pauses the firmware's own ESP-NOW service while the link has the radio). Keep this
-copy: it passes packets as they are, while Ace Commander's newer one adds its own
-player envelope, which a general link must not do.
+Since 0.2.0 the radio, the loop between it and USB, and the line protocol are the
+espnow-bridge library, carried as a copy in `espnow_bridge/` (the badge app store
+installs a tarball, so the app can't fetch a dependency). `radio.py` pauses the
+firmware's own ESP-NOW service while the link has the radio; `pump.py` reads whole USB
+lines and shares each pass between the two sides. To update it, from an espnow-bridge
+checkout beside this one: `python3 ../espnow-bridge/tools/vendor.py . --host`; the tests
+check the copy matches (`vendor.py --check`). `app.py` is the screen, settings and LEDs.
 
 MIT licence.

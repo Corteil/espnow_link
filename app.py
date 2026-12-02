@@ -13,8 +13,10 @@ skips them. Hex has no Ctrl-C, so mpremote still works while it runs.
 
 It runs in background_task while the app is open; F on INFO (or STOP LINK in
 Options) ends it and gives the radio back to the firmware (Brian: it shouldn't run
-in the background). The radio is
-net_espnow.py (from Ace Commander: it pauses the firmware's ESP-NOW service).
+in the background). The radio and the loop are the espnow-bridge library's
+(espnow_bridge/, a copy: Corteil/espnow-bridge's tools/vendor.py): radio.Link (it pauses
+the firmware's ESP-NOW service) and pump.Pump (whole USB lines, fair passes, channel
+hunting, the line protocol); this app is its screen, settings and LEDs (0.2.0).
 
 INFO: whether the computer is ONLINE (or UNAVAILABLE), the channel, Wi-Fi, packets RX (heard) and TX (sent), the
 nodes found (the radios heard, by address) and how long ago. It knows nothing of
@@ -25,33 +27,16 @@ channel can change); LEDS (the ring flashes green for packets heard, blue for pa
 sent); RESET COUNTS; STOP LINK.
 """
 import json
-import select
 import sys
 import time
-from binascii import hexlify, unhexlify
 
 import app
 from events.input import Buttons, BUTTON_TYPES
 
-from . import net_espnow
+from .espnow_bridge import pump, radio
+from .espnow_bridge.pump import HUNT, HOP_MS, STAY_MS, GONE_MS, PI_MS, RADIO_MAX, USB_LINES
 
-MAC_ASK = b"MAC?!!"
-MAC_IS = b"MAC=!!"
-INFO_ASK = b"INFO?!"
-INFO_IS = b"INFO=!"
-STOP = b"STOP!!"            # (for the 2022 dongle; the app ignores it)
-HUNT = (1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13)    # AUTO tries these, in order
-HOP_MS = 1500               # this long on a channel with nobody heard, then the next
-STAY_MS = 8000              # stays this long after the last badge heard
-GONE_MS = 10000             # a badge not heard for this long is off the list
 RETRY_MS = 2000             # the radio tried again this often while it won't start
-PI_MS = 3000                # the computer counts as talking this long after a line
-LINE_MAX = 600              # a longer line is junk
-RADIO_MAX = 32              # each pass: at most this many packets from the radio to USB,
-USB_LINES = 24              # and this many lines from USB to the radio, so neither side
-                            # starves the other (0.1.2: reading USB a byte at a time until it
-                            # was empty, ~10 KB/s of lines left the radio side unread)
-
 
 
 WHITE = (1.0, 1.0, 1.0)
@@ -85,14 +70,9 @@ class EspNowLink(app.App):
         self.err = None
         self.tried = None       # when the radio was last tried (it retries every RETRY_MS)
         self.running = True
-        self.out = sys.stdout.buffer
-        self.inp = sys.stdin.buffer
-        self.poll = select.poll()
-        self.poll.register(self.inp, select.POLLIN)
-        self._reset_counts()
-        self.hunt_i = 0
-        self.on_ch = _ms()
-        self.last_badge = None
+        self.pump = pump.Pump(None, sys.stdin.buffer, sys.stdout.buffer,
+                              hunt=self._hunt())
+        self.pump.notify = self._notify
         self.glow_in = self.glow_out = 0
         self.leds_on = False
 
@@ -116,12 +96,23 @@ class EspNowLink(app.App):
             pass
 
     def _reset_counts(self):
-        self.to_pi = 0
-        self.from_pi = 0
-        self.usb_in = 0         # bytes read from the computer
-        self.fails = 0
-        self.pi_t = None
-        self.heard = {}         # radio address -> when last heard (ms)
+        self.pump.reset_counts()
+
+    # the pump's counts, by the names the screen (and the tests) use
+    to_pi = property(lambda self: self.pump.to_pi)          # heard, passed to the computer
+    from_pi = property(lambda self: self.pump.from_pi)      # from the computer
+    usb_in = property(lambda self: self.pump.usb_in)        # bytes read from the computer
+    fails = property(lambda self: self.pump.fails)          # refused by the radio (or none)
+    heard = property(lambda self: self.pump.heard)          # radio address -> when (ms)
+
+    def _hunt(self):
+        return HUNT if self.settings["channel"] == 0 else None     # AUTO, or fixed
+
+    def _notify(self, kind, now):
+        if kind == "in":
+            self.glow_in = 4
+        elif kind == "out":
+            self.glow_out = 4
 
     # ---- the radio
     def _sta(self):
@@ -130,8 +121,9 @@ class EspNowLink(app.App):
 
     def _open(self):
         ch = self.settings["channel"] or HUNT[0]
-        self.link = net_espnow.Link(ch)
+        self.link = radio.Link(ch)
         self.mac = bytes(self.link.id)
+        self.pump.radio = self.link
 
     def channel(self):
         try:
@@ -146,20 +138,10 @@ class EspNowLink(app.App):
             return False
 
     def _set_channel(self, ch):
-        if self.on_wifi():
-            return              # on a network: its channel, not ours
-        try:
-            self._sta().config(channel=ch)
-        except Exception:
-            pass
-        self.on_ch = _ms()
-        self.last_badge = None
+        self.pump.set_channel(ch)   # (not while on a network: its channel, not ours)
 
     def found(self, now):
-        return self.last_badge is not None and time.ticks_diff(now, self.last_badge) < STAY_MS
-
-    def _line(self, raw):
-        self.out.write(b"<" + hexlify(raw) + b"\n")
+        return self.pump.found(now)
 
     def _try_radio(self, now):
         """Open the radio if it isn't, at most every RETRY_MS; any error is kept in
@@ -178,56 +160,8 @@ class EspNowLink(app.App):
             print("ESP-NOW Link: no radio:", self.err)
 
     def _pump(self):
-        now = _ms()
-        self._try_radio(now)
-        link = self.link
-        # the radio to USB
-        for _ in range(RADIO_MAX if link is not None else 0):
-            mac, msg = link.recv()
-            if msg is None:
-                break
-            mac = bytes(mac)
-            msg = bytes(msg)
-            self._line(mac + msg)
-            self.to_pi += 1
-            self.glow_in = 4
-            self.last_badge = now
-            self.heard[mac] = now
-        # USB to the radio: ">" lines of hex. Whole lines (the computer writes each at once):
-        # readline is ~4x cheaper than a byte at a time (measured on a badge, 0.1.2)
-        n = USB_LINES
-        while n and self.poll.poll(0):
-            n -= 1
-            line = self.inp.readline()
-            self.usb_in += len(line)
-            line = line.strip()
-            if len(line) < 13 or len(line) > LINE_MAX or line[:1] != b">":
-                continue
-            try:
-                raw = unhexlify(line[1:])
-            except ValueError:
-                continue
-            addr, msg = raw[:6], raw[6:]
-            self.pi_t = now             # any line: the computer is there (a listener too)
-            if addr == MAC_ASK:
-                self._line(MAC_IS + self.mac)
-            elif addr == INFO_ASK:
-                ch = (self.channel() or 0) if link is not None else 0   # 0: no ESP-NOW
-                self._line(INFO_IS + bytes((ch, 1 if self.found(now) else 0)))
-            elif addr == STOP:
-                pass
-            elif msg:
-                try:
-                    link.send(msg)
-                except Exception:
-                    self.fails += 1     # (no radio: counted, not sent)
-                self.from_pi += 1
-                self.glow_out = 4
-        # AUTO, off any network, nobody heard lately: the next channel
-        if link is not None and self.settings["channel"] == 0 and not self.found(now) and not self.on_wifi():
-            if time.ticks_diff(now, self.on_ch) >= HOP_MS:
-                self.hunt_i = (self.hunt_i + 1) % len(HUNT)
-                self._set_channel(HUNT[self.hunt_i])
+        self._try_radio(_ms())
+        self.pump.step()            # (STOP is for dongles: the app ignores it)
 
     def _leds(self):
         """The ring: green for packets heard, blue for packets sent, fading."""
@@ -281,6 +215,7 @@ class EspNowLink(app.App):
             except Exception:
                 pass
             self.link = None
+            self.pump.radio = None
         if self.leds_on:
             try:
                 from system.eventbus import eventbus
@@ -326,12 +261,13 @@ class EspNowLink(app.App):
         if row == "channel":
             s["channel"] = (s["channel"] + step) % 14      # 0 AUTO, 1-13
             self._save()
+            self.pump.set_hunt(self._hunt())
             if s["channel"]:
                 self._set_channel(s["channel"])
         elif row == "wifi" and ok:
             if self.link is not None:
                 self.link.leave_wifi()
-            self.on_ch = _ms()
+            self.pump.set_hunt(self._hunt())    # (hunting starts again from here)
         elif row == "leds":
             s["leds"] = not s["leds"]
             self._save()
@@ -377,7 +313,7 @@ class EspNowLink(app.App):
         ok = self.link is not None
         self._radio_icon(ctx, 0, -98, ok)              # alone at the top, the lines below it
         t(ctx, "ESP-NOW LINK", -78, 18, YELLOW)
-        pi = self.pi_t is not None and time.ticks_diff(now, self.pi_t) < PI_MS
+        pi = self.pump.pi_ok(now)
         t(ctx, "COMPUTER: ONLINE" if pi else "COMPUTER: UNAVAILABLE", -60, 13, GREEN if pi else RED)
         ch = self.channel()
         if not ok:
@@ -393,9 +329,7 @@ class EspNowLink(app.App):
         t(ctx, cs, -45, 13, col)
         t(ctx, "RX %d   TX %d   USB %d" % (self.to_pi, self.from_pi, self.usb_in),
           -30, 12, CYAN)     # heard, sent; bytes from the computer
-        live = [(t0, _hexmac(m[3:])) for m, t0 in self.heard.items()
-                if time.ticks_diff(now, t0) < GONE_MS]
-        live.sort(reverse=True)
+        live = [(t0, _hexmac(m[3:])) for m, t0 in self.pump.live(now)]
         t(ctx, "NODES FOUND: %d" % len(live), -14, 13, WHITE)
         y = 1
         for when, name in live[:4]:
