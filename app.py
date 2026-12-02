@@ -47,6 +47,10 @@ GONE_MS = 10000             # a badge not heard for this long is off the list
 RETRY_MS = 2000             # the radio tried again this often while it won't start
 PI_MS = 3000                # the computer counts as talking this long after a line
 LINE_MAX = 600              # a longer line is junk
+RADIO_MAX = 32              # each pass: at most this many packets from the radio to USB,
+USB_LINES = 24              # and this many lines from USB to the radio, so neither side
+                            # starves the other (0.1.2: reading USB a byte at a time until it
+                            # was empty, ~10 KB/s of lines left the radio side unread)
 
 
 
@@ -85,7 +89,6 @@ class EspNowLink(app.App):
         self.inp = sys.stdin.buffer
         self.poll = select.poll()
         self.poll.register(self.inp, select.POLLIN)
-        self.buf = bytearray()
         self._reset_counts()
         self.hunt_i = 0
         self.on_ch = _ms()
@@ -179,7 +182,7 @@ class EspNowLink(app.App):
         self._try_radio(now)
         link = self.link
         # the radio to USB
-        for _ in range(16 if link is not None else 0):
+        for _ in range(RADIO_MAX if link is not None else 0):
             mac, msg = link.recv()
             if msg is None:
                 break
@@ -190,17 +193,15 @@ class EspNowLink(app.App):
             self.glow_in = 4
             self.last_badge = now
             self.heard[mac] = now
-        # USB to the radio: ">" lines of hex
-        while self.poll.poll(0):
-            c = self.inp.read(1)
-            self.usb_in += 1
-            if c != b"\n":
-                if len(self.buf) < LINE_MAX:
-                    self.buf += c
-                continue
-            line = bytes(self.buf).strip()
-            self.buf = bytearray()
-            if len(line) < 13 or line[:1] != b">":
+        # USB to the radio: ">" lines of hex. Whole lines (the computer writes each at once):
+        # readline is ~4x cheaper than a byte at a time (measured on a badge, 0.1.2)
+        n = USB_LINES
+        while n and self.poll.poll(0):
+            n -= 1
+            line = self.inp.readline()
+            self.usb_in += len(line)
+            line = line.strip()
+            if len(line) < 13 or len(line) > LINE_MAX or line[:1] != b">":
                 continue
             try:
                 raw = unhexlify(line[1:])

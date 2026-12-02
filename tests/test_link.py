@@ -126,6 +126,13 @@ class FakeIn:
         del self.data[:n]
         return b
 
+    def readline(self):
+        i = self.data.find(b"\n")
+        i = len(self.data) - 1 if i < 0 else i
+        b = bytes(self.data[:i + 1])
+        del self.data[:i + 1]
+        return b
+
 
 class FakePoll:
     def __init__(self, inp):
@@ -180,6 +187,25 @@ check("MAC_ASK answered with the badge's address", (nb.MAC_IS, bytes.fromhex("64
 check("INFO_ASK: channel 1, badges found", (nb.INFO_IS, b"\x01\x01") in got, got)
 check("a packet from the computer goes on the radio", AIR == [b"AM\x01pose"] and a.from_pi == 1, AIR)
 
+# 0.1.2: a flood from the computer can't starve the radio: each pass takes at most USB_LINES
+# lines from USB and still hands what the radio heard to the computer
+lines()
+del AIR[:]
+a.inp.data += nb.frame(nb.BROADCAST, b"AM\x01flood") * 200
+for i in range(5):
+    HEARD.append((BADGE, b"AM\x01badge%d" % i))
+to0, from0 = a.to_pi, a.from_pi
+a._pump()
+check("flood: one pass sends USB_LINES lines to the radio, no more",
+      a.from_pi - from0 == la.USB_LINES and len(AIR) == la.USB_LINES, a.from_pi - from0)
+check("flood: and the badge's packets still reach the computer", a.to_pi - to0 == 5
+      and len([g for g in lines() if g[0] == BADGE]) == 5)
+for _ in range(10):
+    a._pump()
+check("flood: the rest go on later passes", a.from_pi - from0 == 200 and not a.inp.data,
+      a.from_pi - from0)
+del AIR[:]
+
 # the Pi's Link on the app's lines: its id is the badge's address
 check("no Ctrl-C in anything the app writes", b"\x03" not in a.out.getvalue())
 
@@ -210,7 +236,7 @@ a.draw(c)
 texts = [t[0] for t in c.texts]
 check("INFO: title, the computer talking, the channel on Wi-Fi, counts, hints",
       "ESP-NOW LINK" in texts and "COMPUTER: UNAVAILABLE" in texts
-      and any("(WI-FI)" in t for t in texts) and any(t.startswith("RX 2   TX ") for t in texts)
+      and any("(WI-FI)" in t for t in texts) and any(t.startswith("RX 7   TX ") for t in texts)
       and "C: options   F: exit" in texts, texts)
 a.inp.data += nb.frame(nb.BROADCAST, b"AM\x01more")
 HEARD.append((BADGE, hello))

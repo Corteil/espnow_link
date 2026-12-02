@@ -3,5 +3,5 @@
     "category": "Utilities",
     "author": "Corteil",
     "description": "ESP-NOW to USB: plug this badge into a computer and its programs talk to badges over ESP-NOW (Ace Commander uses it for multiplayer).",
-    "version": "0.1.1"
+    "version": "0.1.2"
 }
