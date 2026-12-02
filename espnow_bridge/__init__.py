@@ -7,4 +7,4 @@ Device side (MicroPython: a Tildagon badge's firmware or stock MicroPython on an
 Computer side (CPython, pyserial):
     host      find the bridge on USB and talk through it (Link)
 """
-VERSION = "0.1.1"
+VERSION = "0.1.2"
