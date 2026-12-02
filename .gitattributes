@@ -5,5 +5,6 @@ tests/** export-ignore
 tools export-ignore
 tools/** export-ignore
 link_host.py export-ignore
+espnow_bridge/host.py export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore
