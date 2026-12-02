@@ -6,7 +6,8 @@ on one Wi-Fi channel: one on a network uses that network's; one that isn't is se
 the channel asked for (and disconnected first, so it stops hunting for its network).
 
 recv() may be read often, so the bigger receive buffer (RXBUF) holds a few frames'
-packets; the default ~500 bytes dropped packets.
+packets; the default ~500 bytes dropped packets. An empty read makes no garbage (any()
+first: stats() makes a tuple); irecv() reuses its buffers, so a packet makes none either.
 
 On the Tildagon (Ace Commander build 161: a host crashed with "ESPNow.recv(): buffer
 error", four badges), read from the firmware and MicroPython 1.28's source:
@@ -199,6 +200,8 @@ class Link:
             self._open()
             e = self.e
         if self.ready <= 0:
+            if not e.any():     # nothing in the buffer: no stats() (a new tuple each call:
+                return _NONE    # 32 bytes of garbage on every empty read, measured on a badge)
             n = e.stats()[3]
             self.ready = n - self.seen
             self.seen = n
