@@ -70,6 +70,19 @@ class FakeLink:
 
     def send(self, msg):
         AIR.append(bytes(msg))
+        return True
+
+    def current_channel(self):
+        return STA["channel"]
+
+    def on_wifi(self):
+        return STA["connected"]
+
+    def set_channel(self, ch):
+        if STA["connected"]:
+            return False
+        STA["channel"] = ch
+        return True
 
     def leave_wifi(self):
         STA["connected"] = False
@@ -79,9 +92,6 @@ class FakeLink:
         pass
 
 
-ne = types.ModuleType("espnow_link.net_espnow")
-ne.Link = FakeLink
-sys.modules["espnow_link.net_espnow"] = ne
 
 
 class Sta:
@@ -106,6 +116,8 @@ spec = importlib.util.spec_from_file_location(
 sys.modules["espnow_link"] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sys.modules["espnow_link"])
 from espnow_link import app as la     # noqa: E402
+ne = la.radio               # the library's radio module (espnow_bridge/radio.py): pretend
+ne.Link = FakeLink
 sys.path.insert(0, ROOT)
 import link_host as nb            # noqa: E402  (the computer's side)
 
@@ -148,10 +160,15 @@ def check(name, cond, extra=""):
         raise SystemExit(1)
 
 
+def wire(app):
+    """The app's pump on a pretend USB port: app.out (what it writes), app.inp (lines in)."""
+    app.out = app.pump.out = io.BytesIO()
+    app.inp = app.pump.inp = FakeIn()
+    app.pump.poll = FakePoll(app.inp)
+
+
 a = la.EspNowLink()
-a.out = io.BytesIO()
-a.inp = FakeIn()
-a.poll = FakePoll(a.inp)
+wire(a)
 BADGE = bytes.fromhex("7c4fad337ac0")
 
 
@@ -184,7 +201,7 @@ a.inp.data += (b"ESP-NOW: listener(s) present\r\n" + nb.frame(nb.MAC_ASK, b"")
 a._pump()
 got = lines()
 check("MAC_ASK answered with the badge's address", (nb.MAC_IS, bytes.fromhex("64e833721138")) in got, got)
-check("INFO_ASK: channel 1, badges found", (nb.INFO_IS, b"\x01\x01") in got, got)
+check("INFO_ASK: channel 1, badges found, protocol 1", (nb.INFO_IS, b"\x01\x01\x01") in got, got)
 check("a packet from the computer goes on the radio", AIR == [b"AM\x01pose"] and a.from_pi == 1, AIR)
 
 # 0.1.2: a flood from the computer can't starve the radio: each pass takes at most USB_LINES
@@ -315,15 +332,13 @@ class Broken:
 
 ne.Link = Broken
 b = la.EspNowLink()
-b.out = io.BytesIO()
-b.inp = FakeIn()
-b.poll = FakePoll(b.inp)
+wire(b)
 b.inp.data += nb.frame(nb.MAC_ASK, b"") + nb.frame(nb.INFO_ASK, b"") + nb.frame(nb.BROADCAST, b"x")
 b._pump()
 a.out = b.out
 got = lines()
 check("no radio: MAC_ASK and INFO_ASK still answered, channel 0",
-      (nb.INFO_IS, b"\x00\x00") in got and any(g[0] == nb.MAC_IS for g in got), got)
+      (nb.INFO_IS, b"\x00\x00\x01") in got and any(g[0] == nb.MAC_IS for g in got), got)
 check("no radio: a packet from the computer counted as failed", b.fails == 1)
 c = bs.CountCtx()
 b.draw(c)
@@ -340,4 +355,35 @@ check("tried again after RETRY_MS: the radio works, the error gone", b.link is n
 c = bs.CountCtx()
 b.draw(c)
 check("then NO ESP-NOW gone", "NO ESP-NOW" not in [t[0] for t in c.texts])
+
+# 0.2.0, on the espnow-bridge library: its pump drives the glow; a fixed channel doesn't
+# hunt; STOP (for dongles) leaves the app running; the copy is the library's own
+b.glow_in = b.glow_out = 0
+HEARD.append((BADGE, hello))
+b.inp.data += nb.frame(nb.BROADCAST, b"AM\x01glow")
+b._pump()
+check("LEDs: a packet heard lights green, one sent blue (the pump's notify)",
+      b.glow_in == 4 and b.glow_out == 4, (b.glow_in, b.glow_out))
+b.settings["channel"] = 4
+b.page = "options"
+b.sel = b._rows().index("channel")
+bs.tick(b, fresh=["RIGHT"])
+ch = STA["channel"]
+_now[0] += la.STAY_MS + 3 * la.HOP_MS
+b._pump()
+check("CHANNEL 5 fixed: on it, no hunting", ch == 5 and STA["channel"] == 5 and b.pump.hunt is None,
+      (ch, STA["channel"]))
+b.page = "info"
+b.inp.data += nb.frame(nb.STOP, b"")
+b._pump()
+check("STOP from the computer: ignored, the link runs on", b.running and b.link is not None)
+import subprocess           # noqa: E402
+VENDOR = os.path.join(os.path.dirname(ROOT), "espnow-bridge", "tools", "vendor.py")
+if os.path.exists(VENDOR):
+    r = subprocess.run([sys.executable, VENDOR, ROOT, "--check", "--host"],
+                       capture_output=True, text=True)
+    check("espnow_bridge/ is the library's own (vendor.py --check)", r.returncode == 0,
+          r.stdout + r.stderr)
+else:
+    print("skip espnow_bridge/ against the library: no ../espnow-bridge checkout")
 print("ALL ESP-NOW LINK TESTS PASSED")
